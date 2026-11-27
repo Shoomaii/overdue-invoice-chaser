@@ -1,0 +1,205 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  analyzeInvoices,
+  buildUpdatedTrackerCsv,
+  generateSampleInvoicesCsv,
+  parseAmountCents,
+  parseDateUtc,
+  sanitizePaymentLink,
+} from '../src/chaser.mjs';
+
+test('Sample dataset relative to asOfDate classifies all 4 stages, multi-currency buckets, cooldown, paid, and not-due rows', () => {
+  const csv = generateSampleInvoicesCsv('2026-11-27');
+  const res = analyzeInvoices(csv, { asOfDate: '2026-11-27', minDaysBetweenReminders: 5 });
+
+  assert.deepEqual(res.parseErrors, []);
+  assert.equal(res.isMultiCurrency, true);
+  // 5 USD overdue (INV-1041, 1038, 1029, 1015, 1042) + 1 EUR overdue (INV-1044) = 6 total overdue
+  assert.equal(res.totalOverdueCount, 6);
+  // INV-1042 is within 5-day cooldown (reminded 2d ago) -> 5 ready to remind, 3 skipped (cooldown, paid, not due)
+  assert.equal(res.ready.length, 5);
+  assert.equal(res.skipped.length, 3);
+  assert.equal(res.ready[0].invoiceId, 'INV-1015'); // sorted oldest first (56d)
+  assert.equal(res.ready[0].stage, 4);
+  assert.ok(res.ready[0].emailSubject.startsWith('FINAL NOTICE'));
+  assert.ok(res.ready[0].mailtoHref.startsWith('mailto:dana@summit-example.com?'));
+
+  // Exact per-currency integer-cent totals (USD: 1250 + 3400 + 5800 + 4200 + 950 = 15600; EUR: 2150.50)
+  const eur = res.totalsByCurrency.find(c => c.currency === 'EUR');
+  const usd = res.totalsByCurrency.find(c => c.currency === 'USD');
+  assert.equal(eur.totalCents, 215050);
+  assert.equal(usd.totalCents, 1560000);
+  assert.ok(res.slackDigest.includes('EUR:'));
+  assert.ok(res.slackDigest.includes('USD:'));
+});
+
+test('Explicit 0 cooldown allows reminding recently-reminded invoices while empty/boolean defaults to 5', () => {
+  const csv = generateSampleInvoicesCsv('2026-11-27');
+  const zeroCd = analyzeInvoices(csv, { asOfDate: '2026-11-27', minDaysBetweenReminders: '0' });
+  assert.equal(zeroCd.minCooldownDays, 0);
+  assert.equal(zeroCd.ready.length, 6);
+
+  const blankCd = analyzeInvoices(csv, { asOfDate: '2026-11-27', minDaysBetweenReminders: '' });
+  assert.equal(blankCd.minCooldownDays, 5);
+  assert.equal(blankCd.ready.length, 5);
+
+  const boolCd = analyzeInvoices(csv, { asOfDate: '2026-11-27', minDaysBetweenReminders: false });
+  assert.equal(boolCd.minCooldownDays, 5);
+  assert.equal(boolCd.ready.length, 5);
+});
+
+test('Dirty CSV corpus: BOM, CRLF, Excel serial dates, European amounts, impossible calendar dates, XSS payment links, and RFC 4180 quote errors', () => {
+  assert.equal(parseDateUtc(46336).toISOString().slice(0, 10), '2026-11-10');
+  assert.equal(parseDateUtc('2026-02-30'), null);
+  assert.equal(parseDateUtc('11/15/2026').toISOString().slice(0, 10), '2026-11-15');
+  assert.equal(parseAmountCents('1.250,50'), 125050);
+  assert.equal(parseAmountCents('$2,400.75'), 240075);
+  assert.equal(parseAmountCents('(500.00)'), -50000);
+  assert.equal(sanitizePaymentLink('javascript:alert(1)'), '');
+  assert.equal(sanitizePaymentLink('https://pay.example.com/1'), 'https://pay.example.com/1');
+
+  const dirtyCsv = [
+    '\uFEFFInvoice ID,Client Name,Client Email,Amount,Currency,Due Date,Status,Payment Link,Notes',
+    'INV-1,"=CMD|\' /C calc\'!A0",a@example.com,"1.250,50",EUR,46336,Unpaid,javascript:alert(1),"Quoted, note"',
+    'INV-2,Bad Date,b@example.com,500,USD,2026-02-30,Unpaid,,Invalid Feb 30',
+    'INV-3,Neg Amt,c@example.com,-100,USD,2026-11-01,Unpaid,,Negative amount',
+  ].join('\r\n');
+
+  const res = analyzeInvoices(dirtyCsv, { asOfDate: '2026-11-27' });
+  assert.deepEqual(res.parseErrors, []);
+  assert.equal(res.ready.length, 1);
+  assert.equal(res.ready[0].amountCents, 125050);
+  assert.equal(res.ready[0].paymentLink, '');
+  assert.ok(!res.ready[0].emailBody.includes('javascript:'));
+
+  // Formula neutralization in updated tracker CSV + missing tracking columns auto-added
+  const updated = buildUpdatedTrackerCsv(res);
+  assert.ok(updated.includes('Reminder Count,Last Reminded,Last Stage'));
+  assert.ok(updated.includes(",'=CMD|"));
+  assert.ok(updated.includes(',1,2026-11-27,Stage 2: Firm Follow-Up (8-21d)'));
+
+  // Bad closing quote must return parseError
+  const badQuote = analyzeInvoices('Invoice ID,Amount,Due Date\n"INV-1"extra,100,2026-11-01\n', { asOfDate: '2026-11-27' });
+  assert.equal(badQuote.parseErrors.length, 1);
+  assert.match(badQuote.parseErrors[0], /closing quote/i);
+});
+
+test('Bugbot regressions: UTC textual dates, credit memos, dotted currencies, duplicate ID quarantine, alias priority, Last Reminded validation, ragged rows', () => {
+  // 1. Strict UTC textual dates (no TZ shift, no rollover, no bogus "INV-1041")
+  assert.equal(parseDateUtc('Nov 19, 2026').toISOString().slice(0, 10), '2026-11-19');
+  assert.equal(parseDateUtc('19 Nov 2026').toISOString().slice(0, 10), '2026-11-19');
+  assert.equal(parseDateUtc('Feb 30, 2026'), null);
+  assert.equal(parseDateUtc('Nov 31, 2026'), null);
+  assert.equal(parseDateUtc('INV-1041'), null);
+
+  // 2. Credit memos & strict currency grammar
+  assert.equal(parseAmountCents('$(1,250.00)'), -125000);
+  assert.equal(parseAmountCents('USD (500.00)'), -50000);
+  assert.equal(parseAmountCents('($500.00) CR'), -50000);
+  assert.equal(parseAmountCents('Rs. 500'), 50000);
+  assert.equal(parseAmountCents('1.250,500'), 125050);
+  assert.equal(parseAmountCents('1.250.000'), 125000000);
+  assert.ok(Number.isNaN(parseAmountCents('Net 30')));
+  assert.ok(Number.isNaN(parseAmountCents('100 + 200')));
+  assert.ok(Number.isNaN(parseAmountCents('1e5')));
+
+  // 3. Duplicate Invoice IDs (case-insensitive & Paid+Unpaid) quarantined from AR totals & ready queue
+  const dupCsv = [
+    'Invoice ID,Client Name,Client Email,Amount,Due Date,Status',
+    'INV-500,Alice,a@example.com,500,2026-11-01,Paid',
+    'inv-500,Alice,a@example.com,500,2026-11-01,Unpaid',
+    'INV-501,Bob,b@example.com,300,2026-11-01,Unpaid',
+  ].join('\n');
+  const dupRes = analyzeInvoices(dupCsv, { asOfDate: '2026-11-27' });
+  assert.equal(dupRes.totalOverdueCount, 1);
+  assert.equal(dupRes.ready.length, 1);
+  assert.equal(dupRes.ready[0].invoiceId, 'INV-501');
+  assert.ok(dupRes.warnings.some(w => /Duplicate Invoice ID/i.test(w)));
+
+  // 4. Header alias priority: Invoice ID beats ID; Balance Due beats Total
+  const aliasCsv = 'ID,Invoice ID,Client Name,Client Email,Total,Balance Due,Due Date,Status\n1,INV-999,Alice,alice@example.com,5000.00,1000.00,2026-11-01,Unpaid\n';
+  const aliasRes = analyzeInvoices(aliasCsv, { asOfDate: '2026-11-27' });
+  assert.equal(aliasRes.ready[0].invoiceId, 'INV-999');
+  assert.equal(aliasRes.ready[0].amountCents, 100000);
+
+  // 5. Invalid & future Last Reminded handling + leading space before quoted field
+  const cdCsv = [
+    'Invoice ID,Client Name,Client Email,Amount,Due Date,Status,Last Reminded',
+    'INV-1, "Acme, Inc.",a@example.com,500,2026-11-01,Unpaid,2026-12-02',
+    'INV-2,Beta,b@example.com,500,2026-11-01,Unpaid,25/11/2026',
+  ].join('\n');
+  const cdRes = analyzeInvoices(cdCsv, { asOfDate: '2026-11-27', minDaysBetweenReminders: 5 });
+  assert.equal(cdRes.ready.length, 0);
+  assert.ok(cdRes.skipped[0].reason.includes('in the future'));
+  assert.ok(!cdRes.skipped[0].reason.includes('-5d ago'));
+  assert.ok(cdRes.skipped[1].reason.includes('Invalid Last Reminded'));
+  assert.equal(cdRes.skipped[0].clientName, 'Acme, Inc.');
+  // With cooldown = 0, future Last Reminded emits warning but allows reminding
+  const cdZero = analyzeInvoices(cdCsv, { asOfDate: '2026-11-27', minDaysBetweenReminders: 0 });
+  assert.equal(cdZero.ready.length, 1);
+  assert.equal(cdZero.ready[0].invoiceId, 'INV-1');
+
+  // 6. Ragged row extra cell must not leak into appended tracking columns
+  const raggedCsv = 'Invoice ID,Amount,Due Date\nINV-1,100,2026-11-01,EXTRA_1\nINV-2,100,2026-12-15,EXTRA_2\n';
+  const raggedRes = analyzeInvoices(raggedCsv, { asOfDate: '2026-11-27' });
+  const raggedOut = buildUpdatedTrackerCsv(raggedRes);
+  assert.ok(!raggedOut.includes('EXTRA_2'));
+  assert.ok(raggedOut.includes('INV-2,100,2026-12-15,,,'));
+});
+
+test('Selective stamping only updates checked rows in updated-invoice-log.csv', () => {
+  const csv = generateSampleInvoicesCsv('2026-11-27');
+  const res = analyzeInvoices(csv, { asOfDate: '2026-11-27' });
+  const onlyFirst = res.ready[0];
+  const updated = buildUpdatedTrackerCsv(res, [onlyFirst.rowIndex]);
+  const lines = updated.trim().split('\n');
+  const inv1015Line = lines.find(l => l.startsWith('INV-1015,'));
+  const inv1041Line = lines.find(l => l.startsWith('INV-1041,'));
+  assert.ok(inv1015Line.includes(',4,2026-11-27,Stage 4: Final Notice (46+d),'));
+  assert.ok(inv1041Line.includes(',0,,,'));
+});
+
+test('Fuzz (250 randomized ledgers) & 10,000-invoice scale invariants: exact integer cents, 0 NaNs, fast execution', () => {
+  let rng = 20261127;
+  const rand = () => ((rng = (rng * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const currencies = ['USD', 'EUR', 'GBP', 'CAD'];
+  const statuses = ['Unpaid', 'Unpaid', 'Unpaid', 'Paid', 'Paused', 'Void', 'Disputed'];
+
+  for (let c = 0; c < 250; c++) {
+    const rows = ['Invoice ID,Client Name,Client Email,Amount,Currency,Due Date,Status,Last Reminded'];
+    const n = 2 + Math.floor(rand() * 25);
+    for (let i = 0; i < n; i++) {
+      const amt = ((Math.floor(rand() * 500000) - 5000) / 100).toFixed(2);
+      const dayOffset = Math.floor(rand() * 90) - 15;
+      const due = new Date(Date.UTC(2026, 10, 27) - dayOffset * 86400000).toISOString().slice(0, 10);
+      const email = rand() > 0.15 ? `c${i}@example.com` : '';
+      const lastRem = rand() > 0.6 ? new Date(Date.UTC(2026, 10, 27) - Math.floor(rand() * 12) * 86400000).toISOString().slice(0, 10) : '';
+      rows.push(`INV-${i},Client ${i},${email},${amt},${currencies[i % currencies.length]},${due},${statuses[Math.floor(rand() * statuses.length)]},${lastRem}`);
+    }
+    const res = analyzeInvoices(rows.join('\n'), { asOfDate: '2026-11-27' });
+    assert.deepEqual(res.parseErrors, []);
+    // Bucket cents sum must exactly equal totalCents for every currency
+    for (const cg of res.totalsByCurrency) {
+      const sumBuckets = cg.buckets.b1.cents + cg.buckets.b2.cents + cg.buckets.b3.cents + cg.buckets.b4.cents;
+      assert.equal(sumBuckets, cg.totalCents, `Bucket sum mismatch in fuzz case ${c}`);
+      const countBuckets = cg.buckets.b1.count + cg.buckets.b2.count + cg.buckets.b3.count + cg.buckets.b4.count;
+      assert.equal(countBuckets, cg.totalCount);
+    }
+  }
+
+  // 10,000-invoice benchmark
+  const bigRows = ['Invoice ID,Client Name,Client Email,Amount,Currency,Due Date,Status,Reminder Count,Last Reminded,Last Stage'];
+  for (let i = 0; i < 10000; i++) {
+    const due = i % 4 === 0 ? '2026-11-24' : i % 4 === 1 ? '2026-11-12' : i % 4 === 2 ? '2026-10-25' : '2026-09-15';
+    bigRows.push(`INV-${i},Client ${i},c${i}@example.com,100.01,USD,${due},Unpaid,0,,`);
+  }
+  const t0 = performance.now();
+  const bigRes = analyzeInvoices(bigRows.join('\n'), { asOfDate: '2026-11-27' });
+  const elapsedMs = performance.now() - t0;
+  assert.equal(bigRes.totalOverdueCount, 10000);
+  assert.equal(bigRes.ready.length, 10000);
+  assert.equal(bigRes.totalsByCurrency[0].totalCents, 100010000);
+  assert.ok(elapsedMs < 1500, `10k invoice analysis too slow: ${elapsedMs.toFixed(1)}ms`);
+});

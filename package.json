@@ -1,0 +1,10 @@
+{
+  "name": "overdue-invoice-chaser",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/chaser.test.mjs",
+    "build": "node scripts/build.mjs"
+  }
+}
