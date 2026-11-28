@@ -13,18 +13,24 @@ if (!/^https:\/\/[^\s"'<>]+$/.test(RAW_PAYHIP_URL)) {
 }
 const PAYHIP_URL = RAW_PAYHIP_URL;
 
-function renderHtml() {
+function renderHtml({ isPro = false } = {}) {
+  const title = isPro
+    ? 'Overdue-Invoice Chaser Pro — Offline AR Aging &amp; 4-Stage Reminder Tool'
+    : 'Overdue-Invoice Chaser — Free Browser AR Aging &amp; 4-Stage Reminder Tool';
+  const fontsBlock = isPro
+    ? ''
+    : `  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+`;
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Overdue-Invoice Chaser — Free Browser AR Aging &amp; 4-Stage Reminder Tool</title>
+  <title>${title}</title>
   <meta name="description" content="Paste or drop an invoice CSV to see multi-currency AR aging buckets, generate 4-stage tone-escalating payment reminders, copy a Slack summary, and download an updated tracker CSV in your browser." />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <style>
+${fontsBlock}  <style>
     :root {
       --bg: #f3f5f1;
       --surface: #ffffff;
@@ -727,8 +733,8 @@ function renderHtml() {
       </div>
       <nav class="top-nav">
         <button class="top-link" type="button" id="topSampleBtn">Load sample invoices</button>
-        <a class="top-link" href="#help">How it works</a>
-        <a class="top-link" href="${PAYHIP_URL}" target="_blank" rel="noopener">n8n Autopilot ($10)</a>
+        <a class="top-link" href="#help">How it works</a>${isPro ? '' : `
+        <a class="top-link" href="${PAYHIP_URL}" target="_blank" rel="noopener">n8n Autopilot ($10)</a>`}
       </nav>
     </div>
   </header>
@@ -811,7 +817,7 @@ function renderHtml() {
 
       <div class="export-panel" id="exportCard">
         <div>
-          <strong>Free exports &amp; tracker update</strong>
+          <strong>${isPro ? 'Exports &amp; tracker update' : 'Free exports &amp; tracker update'}</strong>
           <div class="export-meta" id="stampInfo">Check each invoice you send, then download an updated CSV with today&apos;s reminder dates and counts stamped.</div>
         </div>
         <div class="btn-row">
@@ -831,7 +837,7 @@ function renderHtml() {
           <button id="showMoreBtn" class="btn btn-sm" type="button">Show next 100</button>
         </div>
       </div>
-
+${isPro ? '' : `
       <div class="pro-banner" id="payhipCta">
         <div class="pro-banner-copy">
           <h3>Want this running automatically every weekday? ($10 n8n Workflow)</h3>
@@ -842,7 +848,7 @@ function renderHtml() {
       <div id="serviceCta" style="margin-top:12px;padding:12px 14px;border:1px dashed #cbd5e1;border-radius:10px;font-size:13.5px;">
         <strong>Want it set up for you?</strong> I'll install the workflow in your n8n, connect your Google Sheet, Gmail and Slack, test it on your real invoices in Draft mode, and walk you through it on a short call. <strong>Flat $129.</strong>
         <a href="${process.env.SERVICE_URL || 'mailto:jshoomaii@gmail.com?subject=Done-with-you%20invoice%20chaser%20setup%20(%24129)&body=Hi%2C%20I%27d%20like%20the%20done-with-you%20setup.%20n8n%20cloud%20or%20self-hosted%3A%20%0AApprox.%20open%20invoices%3A%20'}" style="font-weight:600;">Book a done-with-you setup &rarr;</a>
-      </div>
+      </div>`}
     </section>
 
     <section class="help" id="help">
@@ -872,9 +878,9 @@ function renderHtml() {
         <article class="help-item">
           <div class="help-item-head">
             <span class="help-idx">04</span>
-            <h3>Manual now, automated when ready</h3>
+            <h3>${isPro ? '100% offline AR workflow' : 'Manual now, automated when ready'}</h3>
           </div>
-          <p>Use this page free for weekly AR check-ins using <strong>Copy email</strong> or <strong>Open in email app</strong>, then download your updated tracker CSV. Upgrade to the $10 n8n workflow only if you want weekday autopilot directly on Google Sheets, Gmail, and Slack.</p>
+          <p>${isPro ? 'Use this offline workbook anytime for weekly AR check-ins using <strong>Copy email</strong> or <strong>Open in email app</strong>, then download your updated tracker CSV with reminder dates and counts stamped automatically.' : 'Use this page free for weekly AR check-ins using <strong>Copy email</strong> or <strong>Open in email app</strong>, then download your updated tracker CSV. Upgrade to the $10 n8n workflow only if you want weekday autopilot directly on Google Sheets, Gmail, and Slack.'}</p>
         </article>
       </div>
     </section>
@@ -1399,5 +1405,9 @@ function renderHtml() {
 }
 
 fs.mkdirSync(path.join(ROOT, 'public'), { recursive: true });
-fs.writeFileSync(path.join(ROOT, 'public', 'index.html'), renderHtml());
+fs.writeFileSync(path.join(ROOT, 'public', 'index.html'), renderHtml({ isPro: false }));
 console.log('Built public/index.html');
+
+fs.mkdirSync(path.join(ROOT, 'release'), { recursive: true });
+fs.writeFileSync(path.join(ROOT, 'release', 'overdue-invoice-chaser-pro.html'), renderHtml({ isPro: true }));
+console.log('Built release/overdue-invoice-chaser-pro.html');
