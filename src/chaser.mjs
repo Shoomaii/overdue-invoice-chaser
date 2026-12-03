@@ -199,7 +199,35 @@ const MONTH_MAP = {
   dec: 12, december: 12,
 };
 
-export function parseDateUtc(raw) {
+const NUMERIC_DATE_RE = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/;
+
+/**
+ * Work out whether a file's dd/mm/yyyy-style dates are month-first (US) or day-first.
+ * A value like 25/11/2026 proves day-first; 11/25/2026 proves month-first. When no value
+ * settles it, dates are read month-first and `ambiguous` lists an example so the caller can warn.
+ */
+export function detectNumericDateOrder(values) {
+  let dayFirstExample = null;
+  let monthFirstExample = null;
+  let ambiguousExample = null;
+  for (const raw of values) {
+    const m = String(raw ?? '').replace(/\u00a0/g, ' ').trim().match(NUMERIC_DATE_RE);
+    if (!m) continue;
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    if (a > 12 && b <= 12) dayFirstExample ??= m[0];
+    else if (b > 12 && a <= 12) monthFirstExample ??= m[0];
+    else if (a <= 12 && b <= 12 && a !== b) ambiguousExample ??= m[0];
+  }
+  if (dayFirstExample && monthFirstExample) {
+    return { dayFirst: false, conflict: [dayFirstExample, monthFirstExample], ambiguous: null };
+  }
+  if (dayFirstExample) return { dayFirst: true, conflict: null, ambiguous: null };
+  if (monthFirstExample) return { dayFirst: false, conflict: null, ambiguous: null };
+  return { dayFirst: false, conflict: null, ambiguous: ambiguousExample };
+}
+
+export function parseDateUtc(raw, { dayFirst = false } = {}) {
   if (raw === null || raw === undefined || raw === '') return null;
   if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 25569 && raw <= 73050) {
     return new Date(Date.UTC(1899, 11, 30) + Math.floor(raw) * MS_DAY);
@@ -215,8 +243,12 @@ export function parseDateUtc(raw) {
   const iso = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s].*)?$/);
   if (iso) return makeValidUtcDate(Number(iso[1]), Number(iso[2]), Number(iso[3]));
 
-  const us = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
-  if (us) return makeValidUtcDate(Number(us[3]), Number(us[1]), Number(us[2]));
+  const us = s.match(NUMERIC_DATE_RE);
+  if (us) {
+    return dayFirst
+      ? makeValidUtcDate(Number(us[3]), Number(us[2]), Number(us[1]))
+      : makeValidUtcDate(Number(us[3]), Number(us[1]), Number(us[2]));
+  }
 
   // Strict UTC textual dates: "Nov 19, 2026" or "19 Nov 2026" (no local-TZ Date() fallback)
   const monFirst = s.match(/^([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})$/);
@@ -224,10 +256,10 @@ export function parseDateUtc(raw) {
     const m = MONTH_MAP[monFirst[1].toLowerCase()];
     if (m) return makeValidUtcDate(Number(monFirst[3]), m, Number(monFirst[2]));
   }
-  const dayFirst = s.match(/^(\d{1,2})\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})$/);
-  if (dayFirst) {
-    const m = MONTH_MAP[dayFirst[2].toLowerCase()];
-    if (m) return makeValidUtcDate(Number(dayFirst[3]), m, Number(dayFirst[1]));
+  const dayMon = s.match(/^(\d{1,2})\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})$/);
+  if (dayMon) {
+    const m = MONTH_MAP[dayMon[2].toLowerCase()];
+    if (m) return makeValidUtcDate(Number(dayMon[3]), m, Number(dayMon[1]));
   }
   return null;
 }
@@ -358,28 +390,29 @@ export function buildReminderEmail(item, { senderName, companyName, lateFeeNote 
   const feeText = String(lateFeeNote || '').trim();
   const feeLine = item.stage >= 3 && feeText ? `\n\nPlease note: ${feeText}` : '';
   const notesLine = item.notes ? `\nReference: ${item.notes}` : '';
+  const signOff = closing => [`${closing},`, String(senderName || '').trim(), String(companyName || '').trim()].filter(Boolean).join('\n');
 
   if (item.stage === 1) {
     return {
       subject: `Friendly reminder: Invoice ${item.invoiceId} (${item.amountFormatted})`,
-      body: `Hi ${item.clientName},\n\nHope your week is going well! Just a quick reminder that Invoice ${item.invoiceId} for ${item.amountFormatted} (due ${item.dueDate}) is now ${item.daysOverdue} day${item.daysOverdue === 1 ? '' : 's'} past due.${notesLine}${payLine}\n\nIf you have already sent payment, please ignore this note. Otherwise, let me know if you need another copy of the invoice.\n\nBest,\n${senderName}\n${companyName}`,
+      body: `Hi ${item.clientName},\n\nHope your week is going well! Just a quick reminder that Invoice ${item.invoiceId} for ${item.amountFormatted} (due ${item.dueDate}) is now ${item.daysOverdue} day${item.daysOverdue === 1 ? '' : 's'} past due.${notesLine}${payLine}\n\nIf you have already sent payment, please ignore this note. Otherwise, let me know if you need another copy of the invoice.\n\n${signOff('Best')}`,
     };
   }
   if (item.stage === 2) {
     return {
       subject: `Follow-up: Invoice ${item.invoiceId} is ${item.daysOverdue} days past due`,
-      body: `Hi ${item.clientName},\n\nFollowing up on Invoice ${item.invoiceId} for ${item.amountFormatted}, which was due on ${item.dueDate} (${item.daysOverdue} days ago).${notesLine}${payLine}\n\nCould you please confirm when we can expect payment, or let us know if anything is holding up approval on your end?\n\nThanks,\n${senderName}\n${companyName}`,
+      body: `Hi ${item.clientName},\n\nFollowing up on Invoice ${item.invoiceId} for ${item.amountFormatted}, which was due on ${item.dueDate} (${item.daysOverdue} days ago).${notesLine}${payLine}\n\nCould you please confirm when we can expect payment, or let us know if anything is holding up approval on your end?\n\n${signOff('Thanks')}`,
     };
   }
   if (item.stage === 3) {
     return {
       subject: `Past-due notice: Invoice ${item.invoiceId} (${item.daysOverdue} days overdue)`,
-      body: `Hi ${item.clientName},\n\nOur records show Invoice ${item.invoiceId} for ${item.amountFormatted} (original due date: ${item.dueDate}) remains unpaid at ${item.daysOverdue} days past due.${notesLine}${payLine}${feeLine}\n\nPlease arrange payment this week or reply with a confirmed payment date so we can keep your account in good standing.\n\nRegards,\n${senderName}\n${companyName}`,
+      body: `Hi ${item.clientName},\n\nOur records show Invoice ${item.invoiceId} for ${item.amountFormatted} (original due date: ${item.dueDate}) remains unpaid at ${item.daysOverdue} days past due.${notesLine}${payLine}${feeLine}\n\nPlease arrange payment this week or reply with a confirmed payment date so we can keep your account in good standing.\n\n${signOff('Regards')}`,
     };
   }
   return {
     subject: `FINAL NOTICE: Overdue Invoice ${item.invoiceId} (${item.amountFormatted})`,
-    body: `Hi ${item.clientName},\n\nThis is a final reminder regarding Invoice ${item.invoiceId} for ${item.amountFormatted}, originally due on ${item.dueDate} (${item.daysOverdue} days overdue).${notesLine}${payLine}${feeLine}\n\nPlease submit payment within 5 business days or reply right away to resolve this balance before we escalate the account internally.\n\nRegards,\n${senderName}\n${companyName}`,
+    body: `Hi ${item.clientName},\n\nThis is a final reminder regarding Invoice ${item.invoiceId} for ${item.amountFormatted}, originally due on ${item.dueDate} (${item.daysOverdue} days overdue).${notesLine}${payLine}${feeLine}\n\nPlease submit payment within 5 business days or reply right away to resolve this balance before we escalate the account internally.\n\n${signOff('Regards')}`,
   };
 }
 
@@ -406,13 +439,31 @@ function mapHeaders(headerCells) {
   return indices;
 }
 
+function emptyResult() {
+  return {
+    parseErrors: [],
+    warnings: [],
+    headers: [],
+    rawRows: [],
+    ready: [],
+    skipped: [],
+    totalsByCurrency: [],
+    totalOverdueCount: 0,
+    totalOverdueFormatted: '$0.00',
+    isMultiCurrency: false,
+    slackDigest: '',
+    overflowLines: [],
+  };
+}
+
 /**
  * Analyze an Accounts Receivable CSV and produce multi-currency aging totals,
  * 4-stage tone-escalating reminders, cooldown/status skips, and a Slack AR digest.
  */
 export function analyzeInvoices(csvText, options = {}) {
-  const senderName = String(options.senderName ?? 'Alex Rivera').trim() || 'Accounts Team';
-  const companyName = String(options.companyName ?? 'Northstar Studio LLC').trim() || 'Our Company';
+  // No placeholder identity: an unset name must never sign a real client email as someone else.
+  const senderName = String(options.senderName ?? '').trim();
+  const companyName = String(options.companyName ?? '').trim();
   const defaultCurrency = String(options.defaultCurrency ?? 'USD').trim().toUpperCase() || 'USD';
   const lateFeeNote = String(options.lateFeeNote ?? '').trim();
 
@@ -494,6 +545,42 @@ export function analyzeInvoices(csvText, options = {}) {
   const warnings = [];
   const byCurrency = {};
 
+  // Reads a cell, undoing this tool's own spreadsheet-formula guard ('-, '=, '+, '@) so an exported
+  // tracker can be fed straight back in next week without values like '-100 turning invalid.
+  const cellOf = (cells, key) => {
+    if (col[key] === undefined) return '';
+    return String(cells[col[key]] ?? '').trim().replace(/^'(?=[\s\u0000-\u001f]*[=+\-@])/, '');
+  };
+
+  // dd/mm/yyyy vs mm/dd/yyyy is decided once per file, from the values that settle it.
+  const dateOrder = detectNumericDateOrder(dataRows.flatMap(r => [cellOf(r.cells, 'dueDate'), cellOf(r.cells, 'lastReminded')]));
+  if (dateOrder.conflict) {
+    return {
+      ...emptyResult(),
+      todayIso,
+      minCooldownDays,
+      parseErrors: [`Dates use both day/month (${dateOrder.conflict[0]}) and month/day (${dateOrder.conflict[1]}) order. Use one order, or YYYY-MM-DD, for every date.`],
+      headers,
+    };
+  }
+  if (dateOrder.ambiguous) {
+    warnings.push(`Dates like ${dateOrder.ambiguous} are read as month/day (US). If your dates are day/month, switch them to YYYY-MM-DD before sending reminders.`);
+  }
+  const dateOpts = { dayFirst: dateOrder.dayFirst };
+
+  // A row with more non-empty values than the header usually means an unquoted comma shifted its columns,
+  // which can put the wrong number in Amount. Such rows are never reminded or counted.
+  const overflowLines = [];
+  for (const { lineNumber, cells } of dataRows) {
+    if (cells.length > headers.length && cells.slice(headers.length).some(c => String(c).trim() !== '')) {
+      overflowLines.push(lineNumber);
+    }
+  }
+  const overflowSet = new Set(overflowLines);
+  if (overflowLines.length) {
+    warnings.push(`Line${overflowLines.length === 1 ? '' : 's'} ${overflowLines.slice(0, 10).join(', ')}${overflowLines.length > 10 ? ', ...' : ''}: more values than column headers, so the columns may be shifted. Put double quotes around values that contain commas (like "Acme, Inc." or "1,250.00"). These rows were skipped, and the updated tracker download stays off until they are fixed.`);
+  }
+
   // Pre-scan case-insensitive Invoice IDs so duplicate rows never double-count AR totals or double-email clients
   const idCounts = new Map();
   for (let i = 0; i < dataRows.length; i++) {
@@ -524,7 +611,7 @@ export function analyzeInvoices(csvText, options = {}) {
 
   for (let i = 0; i < dataRows.length; i++) {
     const { lineNumber, cells } = dataRows[i];
-    const get = key => (col[key] !== undefined ? String(cells[col[key]] ?? '').trim() : '');
+    const get = key => cellOf(cells, key);
 
     const invoiceId = get('invoiceId');
     const clientName = get('clientName') || 'there';
@@ -534,14 +621,14 @@ export function analyzeInvoices(csvText, options = {}) {
     const rawAmount = get('amount');
     const amountCents = parseAmountCents(rawAmount);
     const currency = (get('currency') || defaultCurrency).toUpperCase() || defaultCurrency;
-    const dueUtc = parseDateUtc(get('dueDate'));
+    const dueUtc = parseDateUtc(get('dueDate'), dateOpts);
     const paymentLinkRaw = get('paymentLink');
     const paymentLink = sanitizePaymentLink(paymentLinkRaw);
     const notes = get('notes');
     const rawRemCount = Number(get('reminderCount'));
     const reminderCount = Number.isFinite(rawRemCount) && rawRemCount > 0 ? Math.floor(rawRemCount) : 0;
     const lastRemindedRaw = get('lastReminded');
-    const lastRemindedUtc = parseDateUtc(lastRemindedRaw);
+    const lastRemindedUtc = parseDateUtc(lastRemindedRaw, dateOpts);
 
     if (!invoiceId) {
       warnings.push(`Line ${lineNumber}: skipped row with blank Invoice ID.`);
@@ -551,6 +638,11 @@ export function analyzeInvoices(csvText, options = {}) {
 
     const amountFormatted = Number.isFinite(amountCents) ? fmtMoneyFromCents(amountCents, currency) : (rawAmount || '-');
     const dueDateIso = dueUtc ? dueUtc.toISOString().slice(0, 10) : get('dueDate');
+
+    if (overflowSet.has(lineNumber)) {
+      skipped.push({ rowIndex: i, lineNumber, invoiceId, clientName, clientEmail, amountFormatted: rawAmount || '-', currency, dueDate: get('dueDate'), status: statusRaw, reasonKind: 'invalid', reason: `More values than column headers on line ${lineNumber}; quote values that contain commas` });
+      continue;
+    }
 
     const idKey = invoiceId.toLowerCase();
     if (duplicateIdKeys.has(idKey)) {
@@ -794,6 +886,7 @@ export function analyzeInvoices(csvText, options = {}) {
     totalOverdueFormatted,
     isMultiCurrency,
     slackDigest: digestLines.join('\n'),
+    overflowLines,
   };
 }
 
@@ -804,6 +897,8 @@ export function analyzeInvoices(csvText, options = {}) {
  */
 export function buildUpdatedTrackerCsv(analysis, stampedRowIndices = null, { neutralizeFormula = true } = {}) {
   if (!analysis || analysis.parseErrors.length > 0 || !analysis.headers.length) return null;
+  // Rows with shifted columns can't be written back without dropping or misplacing values.
+  if (analysis.overflowLines && analysis.overflowLines.length > 0) return null;
 
   const origHeaderLen = analysis.headers.length;
   const headers = [...analysis.headers];

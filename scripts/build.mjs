@@ -12,6 +12,15 @@ if (!/^https:\/\/[^\s"'<>]+$/.test(RAW_PAYHIP_URL)) {
   throw new Error(`Invalid PAYHIP_URL: ${RAW_PAYHIP_URL}`);
 }
 const PAYHIP_URL = RAW_PAYHIP_URL;
+const CONTACT_EMAIL = process.env.CONTACT_EMAIL || '';
+if (CONTACT_EMAIL && !/^[^\s@"'<>?]+@[^\s@"'<>?]+\.[a-z]{2,}$/i.test(CONTACT_EMAIL)) {
+  throw new Error(`Invalid CONTACT_EMAIL: ${CONTACT_EMAIL}`);
+}
+// No personal address is baked into the public page: without SERVICE_URL or CONTACT_EMAIL the setup offer is hidden.
+const SERVICE_URL = process.env.SERVICE_URL || (CONTACT_EMAIL ? `mailto:${CONTACT_EMAIL}?subject=Done-with-you%20invoice%20chaser%20setup%20(%24129)&body=Hi%2C%20I%27d%20like%20the%20done-with-you%20setup.%20n8n%20cloud%20or%20self-hosted%3A%20%0AApprox.%20open%20invoices%3A%20` : '');
+if (SERVICE_URL && !/^(https:\/\/|mailto:)[^\s"'<>]+$/.test(SERVICE_URL)) {
+  throw new Error(`Invalid SERVICE_URL: ${SERVICE_URL}`);
+}
 
 function renderHtml({ isPro = false } = {}) {
   const title = isPro
@@ -769,11 +778,11 @@ ${fontsBlock}  <style>
           <div class="settings-grid">
             <div class="field">
               <label for="senderName">Your name</label>
-              <input id="senderName" type="text" value="Alex Rivera" />
+              <input id="senderName" type="text" value="" placeholder="Signs every reminder, e.g. Alex Rivera" autocomplete="name" />
             </div>
             <div class="field">
               <label for="companyName">Company name</label>
-              <input id="companyName" type="text" value="Northstar Studio LLC" />
+              <input id="companyName" type="text" value="" placeholder="Optional, e.g. Northstar Studio LLC" autocomplete="organization" />
             </div>
             <div class="field">
               <label for="cooldownDays">Cooldown (days)</label>
@@ -785,7 +794,7 @@ ${fontsBlock}  <style>
             </div>
             <div class="field full">
               <label for="lateFeeNote">Late-fee note (Stages 3 &amp; 4 only, optional)</label>
-              <input id="lateFeeNote" type="text" value="Balances past 30 days may incur a 1.5% monthly late fee per our agreement." />
+              <input id="lateFeeNote" type="text" value="" placeholder="Only if your contract has one, e.g. Balances past 30 days may incur a 1.5% monthly late fee per our agreement." />
             </div>
           </div>
         </div>
@@ -845,10 +854,10 @@ ${isPro ? '' : `
         </div>
         <a class="btn btn-light" href="${PAYHIP_URL}" target="_blank" rel="noopener">Get n8n Automation Pack ($10)</a>
       </div>
-      <div id="serviceCta" style="margin-top:12px;padding:12px 14px;border:1px dashed #cbd5e1;border-radius:10px;font-size:13.5px;">
+      ${SERVICE_URL ? `<div id="serviceCta" style="margin-top:12px;padding:12px 14px;border:1px dashed #cbd5e1;border-radius:10px;font-size:13.5px;">
         <strong>Want it set up for you?</strong> I'll install the workflow in your n8n, connect your Google Sheet, Gmail and Slack, test it on your real invoices in Draft mode, and walk you through it on a short call. <strong>Flat $129.</strong>
-        <a href="${process.env.SERVICE_URL || 'mailto:jshoomaii@gmail.com?subject=Done-with-you%20invoice%20chaser%20setup%20(%24129)&body=Hi%2C%20I%27d%20like%20the%20done-with-you%20setup.%20n8n%20cloud%20or%20self-hosted%3A%20%0AApprox.%20open%20invoices%3A%20'}" style="font-weight:600;">Book a done-with-you setup &rarr;</a>
-      </div>`}
+        <a href="${SERVICE_URL}" ${SERVICE_URL.startsWith('mailto:') ? '' : 'target="_blank" rel="noopener"'} style="font-weight:600;">Book a done-with-you setup &rarr;</a>
+      </div>` : ''}`}
     </section>
 
     <section class="help" id="help">
@@ -990,8 +999,16 @@ ${isPro ? '' : `
       }
     }
 
+    function trackerBlocked(res) {
+      return Boolean(res && res.overflowLines && res.overflowLines.length);
+    }
+
     function updateStampInfo() {
       if (!lastAnalysis) return;
+      if (trackerBlocked(lastAnalysis)) {
+        stampInfo.textContent = \`Fix line\${lastAnalysis.overflowLines.length === 1 ? '' : 's'} \${lastAnalysis.overflowLines.slice(0, 10).join(', ')} first (more values than headers): the updated CSV would drop or misplace those values.\`;
+        return;
+      }
       const totalReady = lastAnalysis.ready.length;
       const marked = stampedRowIndices.size;
       if (totalReady === 0) {
@@ -1251,10 +1268,14 @@ ${isPro ? '' : `
       queuePanel.classList.remove('hidden');
 
       if (resetStamps) {
-        stampedRowIndices = new Set(res.ready.map(r => r.rowIndex));
+        // Nothing counts as reminded until you copy or open its email, or tick its box.
+        stampedRowIndices = new Set();
       }
 
       const alerts = [];
+      if (res.ready.length > 0 && !senderNameEl.value.trim()) {
+        alerts.push('<div class="notice notice-warn"><strong>Add your name in Reminder settings</strong> so the drafts below are signed by you, then click "Analyze invoices" again.</div>');
+      }
       if (res.warnings.length > 0) {
         const shown = res.warnings.slice(0, 8);
         const extra = res.warnings.length > 8 ? \`<br>...and \${res.warnings.length - 8} more warning(s).\` : '';
@@ -1299,7 +1320,7 @@ ${isPro ? '' : `
       }
 
       copyDigestBtn.disabled = false;
-      dlUpdatedCsvBtn.disabled = false;
+      dlUpdatedCsvBtn.disabled = trackerBlocked(res);
       updateStampInfo();
 
       const stageCounts = [0, 0, 0, 0];

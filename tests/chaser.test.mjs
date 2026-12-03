@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 import {
   analyzeInvoices,
@@ -128,7 +132,7 @@ test('Bugbot regressions: UTC textual dates, credit memos, dotted currencies, du
   const cdCsv = [
     'Invoice ID,Client Name,Client Email,Amount,Due Date,Status,Last Reminded',
     'INV-1, "Acme, Inc.",a@example.com,500,2026-11-01,Unpaid,2026-12-02',
-    'INV-2,Beta,b@example.com,500,2026-11-01,Unpaid,25/11/2026',
+    'INV-2,Beta,b@example.com,500,2026-11-01,Unpaid,last week',
   ].join('\n');
   const cdRes = analyzeInvoices(cdCsv, { asOfDate: '2026-11-27', minDaysBetweenReminders: 5 });
   assert.equal(cdRes.ready.length, 0);
@@ -141,12 +145,71 @@ test('Bugbot regressions: UTC textual dates, credit memos, dotted currencies, du
   assert.equal(cdZero.ready.length, 1);
   assert.equal(cdZero.ready[0].invoiceId, 'INV-1');
 
-  // 6. Ragged row extra cell must not leak into appended tracking columns
+  // 6. Ragged rows (non-empty values past the header) are skipped and block the tracker export
   const raggedCsv = 'Invoice ID,Amount,Due Date\nINV-1,100,2026-11-01,EXTRA_1\nINV-2,100,2026-12-15,EXTRA_2\n';
   const raggedRes = analyzeInvoices(raggedCsv, { asOfDate: '2026-11-27' });
-  const raggedOut = buildUpdatedTrackerCsv(raggedRes);
-  assert.ok(!raggedOut.includes('EXTRA_2'));
-  assert.ok(raggedOut.includes('INV-2,100,2026-12-15,,,'));
+  assert.equal(raggedRes.ready.length, 0);
+  assert.equal(raggedRes.totalOverdueCount, 0);
+  assert.deepEqual(raggedRes.overflowLines, [2, 3]);
+  assert.equal(buildUpdatedTrackerCsv(raggedRes), null);
+});
+
+test('An unquoted thousands comma can never put the wrong amount in a reminder', () => {
+  const csv = 'Invoice ID,Client Email,Due Date,Amount\nINV-1,a@example.com,2026-11-01,1,250.00\nINV-2,b@example.com,2026-11-01,"1,250.00"\n';
+  const res = analyzeInvoices(csv, { asOfDate: '2026-11-27' });
+  assert.deepEqual(res.ready.map(r => [r.invoiceId, r.amountCents]), [['INV-2', 125000]]);
+  assert.equal(res.skipped[0].invoiceId, 'INV-1');
+  assert.match(res.skipped[0].reason, /quote values that contain commas/);
+  // Trailing empty cells (common in spreadsheet exports) are harmless and tolerated
+  const trailing = analyzeInvoices('Invoice ID,Client Email,Amount,Due Date\nINV-3,c@example.com,90,2026-11-01,,\n', { asOfDate: '2026-11-27' });
+  assert.equal(trailing.ready.length, 1);
+  assert.ok(buildUpdatedTrackerCsv(trailing));
+});
+
+test('Day/month order is detected per file; mixed orders are refused; unsettled files warn', () => {
+  const header = 'Invoice ID,Client Email,Amount,Due Date';
+  const dmy = analyzeInvoices([header, 'INV-1,a@example.com,100,25/10/2026', 'INV-2,b@example.com,100,05/11/2026'].join('\n'), { asOfDate: '2026-11-27' });
+  assert.deepEqual(dmy.parseErrors, []);
+  assert.equal(dmy.ready.find(r => r.invoiceId === 'INV-2').dueDate, '2026-11-05');
+  assert.equal(dmy.ready.find(r => r.invoiceId === 'INV-1').dueDate, '2026-10-25');
+
+  const mdy = analyzeInvoices([header, 'INV-1,a@example.com,100,10/25/2026', 'INV-2,b@example.com,100,05/11/2026'].join('\n'), { asOfDate: '2026-11-27' });
+  assert.equal(mdy.ready.find(r => r.invoiceId === 'INV-2').dueDate, '2026-05-11');
+
+  const mixed = analyzeInvoices([header, 'INV-1,a@example.com,100,25/10/2026', 'INV-2,b@example.com,100,10/25/2026'].join('\n'), { asOfDate: '2026-11-27' });
+  assert.equal(mixed.parseErrors.length, 1);
+  assert.match(mixed.parseErrors[0], /YYYY-MM-DD/);
+
+  const unsure = analyzeInvoices([header, 'INV-1,a@example.com,100,05/11/2026'].join('\n'), { asOfDate: '2026-11-27' });
+  assert.ok(unsure.warnings.some(w => /read as month\/day/.test(w)));
+  const iso = analyzeInvoices([header, 'INV-1,a@example.com,100,2026-11-05'].join('\n'), { asOfDate: '2026-11-27' });
+  assert.ok(!iso.warnings.some(w => /month\/day/.test(w)));
+});
+
+test('Reminders are signed only with the sender details given, never a placeholder identity', () => {
+  const csv = generateSampleInvoicesCsv('2026-11-27');
+  const anon = analyzeInvoices(csv, { asOfDate: '2026-11-27' });
+  for (const r of anon.ready) {
+    assert.doesNotMatch(r.emailBody, /Alex Rivera|Northstar|Accounts Team|Our Company/);
+    assert.match(r.emailBody, /(Best|Thanks|Regards),$/);
+  }
+  const signed = analyzeInvoices(csv, { asOfDate: '2026-11-27', senderName: 'Kai', companyName: 'Kai Studio' });
+  assert.ok(signed.ready.every(r => r.emailBody.endsWith('Kai\nKai Studio')));
+});
+
+test('An exported tracker feeds straight back in: formula guards are undone and cooldown applies', () => {
+  const csv = 'Invoice ID,Client Name,Client Email,Amount,Due Date,Notes\nINV-1,=Acme,a@example.com,100,2026-11-01,-see email thread\n';
+  const first = analyzeInvoices(csv, { asOfDate: '2026-11-27' });
+  assert.equal(first.ready.length, 1);
+  const tracker = buildUpdatedTrackerCsv(first);
+  assert.match(tracker, /,'=Acme,/);
+  const second = analyzeInvoices(tracker, { asOfDate: '2026-11-27' });
+  assert.equal(second.ready.length, 0);
+  assert.equal(second.skipped[0].reasonKind, 'cooldown');
+  assert.equal(second.skipped[0].clientName, '=Acme');
+  const later = analyzeInvoices(tracker, { asOfDate: '2026-12-05' });
+  assert.equal(later.ready[0].reminderCount, 1);
+  assert.equal(later.ready[0].notes, '-see email thread');
 });
 
 test('Selective stamping only updates checked rows in updated-invoice-log.csv', () => {
@@ -202,4 +265,21 @@ test('Fuzz (250 randomized ledgers) & 10,000-invoice scale invariants: exact int
   assert.equal(bigRes.ready.length, 10000);
   assert.equal(bigRes.totalsByCurrency[0].totalCents, 100010000);
   assert.ok(elapsedMs < 1500, `10k invoice analysis too slow: ${elapsedMs.toFixed(1)}ms`);
+});
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+test('public/index.html is a fresh, repeatable build with no personal address or sample identity baked in', () => {
+  const env = { ...process.env };
+  for (const key of ['PAYHIP_URL', 'SERVICE_URL', 'CONTACT_EMAIL']) delete env[key];
+  const before = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+  for (let run = 0; run < 2; run++) {
+    execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build.mjs')], { cwd: ROOT, env });
+    assert.equal(fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8'), before, 'public/index.html is stale: run npm run build and commit it');
+  }
+  const pro = fs.readFileSync(path.join(ROOT, 'release', 'overdue-invoice-chaser-pro.html'), 'utf8');
+  for (const html of [before, pro]) {
+    assert.doesNotMatch(html, /mailto:[^"]*@gmail\.com|value="Alex Rivera"|value="Northstar/);
+    assert.doesNotMatch(html, /\uFFFD/);
+  }
+  assert.doesNotMatch(pro, /payhip\.com|fonts\.googleapis/);
 });
