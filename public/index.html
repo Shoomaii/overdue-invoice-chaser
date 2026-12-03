@@ -874,13 +874,24 @@
  */
 
 const MS_DAY = 86400000;
-const SKIP_STATUSES = new Set(['paid', 'void', 'cancelled', 'canceled', 'paused', 'disputed']);
+// Matched after lower-casing and turning _ and - into spaces. Drafts were never sent, and uncollectible /
+// written-off invoices are closed in the books, so neither should get a reminder.
+const SKIP_STATUSES = new Set([
+  'paid', 'paid in full', 'fully paid', 'deposited', 'closed', 'settled',
+  'void', 'voided', 'cancelled', 'canceled', 'deleted', 'refunded',
+  'paused', 'disputed', 'draft', 'uncollectible', 'written off', 'write off', 'writeoff', 'bad debt',
+]);
 
 const HEADER_ALIASES = {
-  invoiceId: ['invoice id', 'invoice_id', 'invoiceid', 'invoice #', 'invoice number', 'invoice no', 'id'],
-  clientName: ['client name', 'client_name', 'clientname', 'customer name', 'customer', 'client'],
+  invoiceId: ['invoice id', 'invoice_id', 'invoiceid', 'invoice #', 'invoice number', 'invoice no', 'invoice no.', 'invoice', 'number', 'num', 'no.', 'doc number', 'id'],
+  clientName: ['client name', 'client_name', 'clientname', 'customer name', 'customer full name', 'customer', 'client', 'name'],
   clientEmail: ['client email', 'client_email', 'clientemail', 'customer email', 'email'],
-  amount: ['amount', 'amount due', 'balance', 'balance due', 'total', 'invoice amount'],
+  // What is still owed comes first: exports from QuickBooks, FreshBooks and Stripe carry both the invoice total and
+  // the open balance, and a partly paid invoice must be chased for the balance, not the total.
+  amount: [
+    'amount remaining', 'amount outstanding', 'outstanding balance', 'outstanding', 'open balance', 'balance due',
+    'balance', 'amount due', 'due amount', 'amount', 'invoice amount', 'total',
+  ],
   currency: ['currency', 'curr', 'currency code'],
   dueDate: ['due date', 'due_date', 'duedate', 'due'],
   status: ['status', 'state', 'payment status'],
@@ -1413,6 +1424,10 @@ function analyzeInvoices(csvText, options = {}) {
 
   const dataRows = parsed.rows.slice(1);
   const warnings = [];
+  const amountLike = headers.filter(h => HEADER_ALIASES.amount.includes(h.replace(/\u00a0/g, ' ').trim().toLowerCase()));
+  if (amountLike.length > 1) {
+    warnings.push(`Using "${headers[col.amount]}" as the amount owed (also found ${amountLike.filter(h => h !== headers[col.amount]).map(h => `"${h}"`).join(', ')}).`);
+  }
   const byCurrency = {};
 
   // Reads a cell, undoing this tool's own spreadsheet-formula guard ('-, '=, '+, '@) so an exported
@@ -1487,7 +1502,7 @@ function analyzeInvoices(csvText, options = {}) {
     const clientName = get('clientName') || 'there';
     const clientEmail = get('clientEmail');
     const statusRaw = get('status') || 'Unpaid';
-    const statusLower = statusRaw.toLowerCase();
+    const statusLower = statusRaw.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
     const rawAmount = get('amount');
     const amountCents = parseAmountCents(rawAmount);
     const currency = (get('currency') || defaultCurrency).toUpperCase() || defaultCurrency;

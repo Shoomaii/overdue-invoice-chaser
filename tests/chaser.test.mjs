@@ -283,3 +283,33 @@ test('public/index.html is a fresh, repeatable build with no personal address or
   }
   assert.doesNotMatch(pro, /payhip\.com|fonts\.googleapis/);
 });
+
+test('accounting exports: chase the open balance, use the invoice number, skip drafts and uncollectible invoices', () => {
+  const asOfDate = '2026-12-03';
+  const fresh = analyzeInvoices(
+    'Invoice #,Client,Email,Date Issued,Due Date,Amount,Outstanding,Status\n' +
+    '0000012,Acme LLC,ap@acme.test,2026-10-01,2026-10-31,1000.00,400.00,partial\n' +
+    '0000013,Beta,b@beta.test,2026-11-01,2026-11-15,90.00,90.00,draft\n',
+    { asOfDate, senderName: 'Sam' }
+  );
+  assert.deepEqual(fresh.ready.map(r => [r.invoiceId, r.amountFormatted]), [['0000012', '$400.00']]);
+  assert.equal(fresh.skipped[0].reason, 'Status is "draft"');
+  assert.match(fresh.warnings.join('\n'), /Using "Outstanding" as the amount owed \(also found "Amount"\)/);
+
+  const stripe = analyzeInvoices(
+    'id,Number,Customer Email,Amount Due,Amount Paid,Amount Remaining,Currency,Due Date,Status\n' +
+    'in_1,ABC-0001,x@y.test,500.00,200.00,300.00,usd,2026-11-01,open\n' +
+    'in_2,ABC-0002,z@y.test,80.00,0.00,80.00,usd,2026-11-10,uncollectible\n' +
+    'in_3,ABC-0003,q@y.test,70.00,0.00,70.00,usd,2026-11-10,Written_Off\n',
+    { asOfDate, senderName: 'Sam' }
+  );
+  assert.deepEqual(stripe.ready.map(r => [r.invoiceId, r.amountFormatted]), [['ABC-0001', '$300.00']]);
+  assert.equal(stripe.skipped.length, 2);
+
+  const qbo = analyzeInvoices(
+    'Date,Transaction Type,Num,Name,Email,Due Date,Amount,Open Balance\n10/01/2026,Invoice,1001,Acme LLC,ap@acme.test,10/31/2026,"1,000.00",400.00\n',
+    { asOfDate, senderName: 'Sam' }
+  );
+  assert.deepEqual(qbo.parseErrors, []);
+  assert.deepEqual(qbo.ready.map(r => [r.invoiceId, r.clientName, r.amountFormatted]), [['1001', 'Acme LLC', '$400.00']]);
+});
