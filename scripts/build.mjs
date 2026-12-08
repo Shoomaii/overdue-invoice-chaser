@@ -743,7 +743,7 @@ ${fontsBlock}  <style>
       <nav class="top-nav">
         <button class="top-link" type="button" id="topSampleBtn">Load sample invoices</button>
         <a class="top-link" href="#help">How it works</a>${isPro ? '' : `
-        <a class="top-link" href="${PAYHIP_URL}" target="_blank" rel="noopener">n8n Autopilot ($10)</a>`}
+        <a class="top-link" href="${PAYHIP_URL}" target="_blank" rel="noopener">n8n Autopilot ($10, 13 working nodes)</a>`}
       </nav>
     </div>
   </header>
@@ -849,10 +849,10 @@ ${fontsBlock}  <style>
 ${isPro ? '' : `
       <div class="pro-banner" id="payhipCta">
         <div class="pro-banner-copy">
-          <h3>Want this running automatically every weekday? ($10 n8n Workflow)</h3>
-          <p>The free tool handles manual CSV batches right here. If you do not want to export CSVs and send follow-ups by hand, the $10 n8n pack connects directly to Google Sheets, uses AI to tailor each email around your Notes column (with built-in fallback), creates Gmail Drafts or auto-sends, writes reminder dates back to your sheet, and posts a scheduled Slack AR digest.</p>
+          <h3>Want this running automatically every weekday? ($10 n8n workflow, 13 working nodes)</h3>
+          <p>The free tool handles manual CSV batches right here. If you do not want to export CSVs and send follow-ups by hand, the $10 n8n pack (13 working nodes) connects directly to Google Sheets, uses AI to tailor each email around your Notes column (with built-in fallback), creates Gmail Drafts or auto-sends, writes reminder dates back to your sheet, and posts a scheduled Slack AR digest.</p>
         </div>
-        <a class="btn btn-light" href="${PAYHIP_URL}" target="_blank" rel="noopener">Get n8n Automation Pack ($10)</a>
+        <a class="btn btn-light" href="${PAYHIP_URL}" target="_blank" rel="noopener">Get n8n Automation Pack ($10, 13 working nodes)</a>
       </div>
       ${SERVICE_URL ? `<div id="serviceCta" style="margin-top:12px;padding:12px 14px;border:1px dashed #cbd5e1;border-radius:10px;font-size:13.5px;">
         <strong>Want it set up for you?</strong> I'll install the workflow in your n8n, connect your Google Sheet, Gmail and Slack, test it on your real invoices in Draft mode, and walk you through it on a short call. <strong>Flat $129.</strong>
@@ -889,7 +889,7 @@ ${isPro ? '' : `
             <span class="help-idx">04</span>
             <h3>${isPro ? '100% offline AR workflow' : 'Manual now, automated when ready'}</h3>
           </div>
-          <p>${isPro ? 'Use this offline workbook anytime for weekly AR check-ins using <strong>Copy email</strong> or <strong>Open in email app</strong>, then download your updated tracker CSV with reminder dates and counts stamped automatically.' : 'Use this page free for weekly AR check-ins using <strong>Copy email</strong> or <strong>Open in email app</strong>, then download your updated tracker CSV. Upgrade to the $10 n8n workflow only if you want weekday autopilot directly on Google Sheets, Gmail, and Slack.'}</p>
+          <p>${isPro ? 'Use this offline workbook anytime for weekly AR check-ins using <strong>Copy email</strong> or <strong>Open in email app</strong>, then download your updated tracker CSV with reminder dates and counts stamped automatically.' : 'Use this page free for weekly AR check-ins using <strong>Copy email</strong> or <strong>Open in email app</strong>, then download your updated tracker CSV. Upgrade to the $10 n8n workflow (13 working nodes) only if you want weekday autopilot directly on Google Sheets, Gmail, and Slack.'}</p>
         </article>
       </div>
     </section>
