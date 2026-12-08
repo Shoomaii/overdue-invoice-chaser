@@ -268,6 +268,18 @@ test('Fuzz (250 randomized ledgers) & 10,000-invoice scale invariants: exact int
 });
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+test('free page and docs price the n8n pack at $10 and cite 13 working nodes', () => {
+  const page = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
+  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  const release = fs.readFileSync(path.join(ROOT, 'RELEASE.md'), 'utf8');
+  for (const text of [page, readme, release]) {
+    assert.match(text, /\$10/);
+    assert.match(text, /13 working nodes/);
+    assert.doesNotMatch(text, /\$29\b/);
+    assert.doesNotMatch(text, /18 nodes/);
+  }
+});
+
 test('public/index.html is a fresh, repeatable build with no personal address or sample identity baked in', () => {
   const env = { ...process.env };
   for (const key of ['PAYHIP_URL', 'SERVICE_URL', 'CONTACT_EMAIL']) delete env[key];
