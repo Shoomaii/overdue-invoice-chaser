@@ -4,7 +4,7 @@ Audited and rebuilt on 2026-12-03 (Claude). `npm test`: 11 pass at that audit; t
 
 ## What ships
 
-- **Free page:** `public/index.html`, served as static assets by `wrangler.jsonc`. It funnels to the `$10` n8n Automation Pack (13 working nodes) on Payhip (`PAYHIP_URL`, default `https://payhip.com/b/tWJUD`). Counted from `Shoomaii/n8n-templates` `overdue-invoice-chaser/workflow.json`: 19 nodes in the file, 13 working nodes, 6 sticky notes.
+- **Free page:** `public/index.html`, served as static assets by `wrangler.jsonc`. It funnels to the `$10` n8n Automation Pack (15 working nodes) on Payhip (`PAYHIP_URL`, default `https://payhip.com/b/tWJUD`). Counted from `Shoomaii/n8n-templates` `overdue-invoice-chaser/workflow.json`: 21 nodes in the file, 15 working nodes, 6 sticky notes.
 - **Offline HTML (`release/overdue-invoice-chaser-pro.html`):** built locally, git-ignored. Same features as the free page without the Payhip and setup offers, for bundles. It is not a separate paid upgrade on its own.
 - **Done-with-you setup offer ($129):** hidden unless the build sets `SERVICE_URL` or `CONTACT_EMAIL`. No personal address is baked into the public page any more.
 
